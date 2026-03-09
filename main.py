@@ -1,7 +1,7 @@
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Path, Query
 from enum import Enum
 from typing import Annotated
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI()
 
@@ -63,8 +63,10 @@ class FilterParams(BaseModel):
 
 
 class Person(BaseModel):
-    name: str
-    age: int
+    name: str = Field(
+        title="Name of the member", max_length=50, pattern=r"^[A-Z][a-z]+$"
+    )
+    age: int = Field(title="Age of the member", gt=17, lt=100)
 
 
 @app.get("/names/")
@@ -101,7 +103,9 @@ async def add_person(person: Person):
 @app.get("/names/{name_path_param}")
 async def get_people_new(
     filter_query: Annotated[FilterParams, Query()],
-    name_path_param: str,
+    name_path_param: Annotated[
+        str, Path(title="Name to print out", max_length=50, pattern=r"^[A-Z][a-z]+$")
+    ],
     person: Person | None = None,
 ):
     index = filter_query.index
@@ -133,3 +137,60 @@ async def get_people_new(
 
     if index is not None and name is not None:
         return {"error": "Please provide either index or name, not both."}
+
+
+class LaptopPrice(BaseModel):
+    base_price: float = Field(title="Base price of the laptop", gt=100, lt=1000)
+    top_price: float = Field(title="Top price of the laptop", gt=1000, lt=5000)
+
+
+class Laptop(BaseModel):
+    brand: str
+    model: str
+    price: LaptopPrice
+
+
+class LaptopNoPrice(BaseModel):
+    brand: str
+    model: str
+
+
+laptops = []
+
+
+@app.post("/laptop/", response_model=LaptopNoPrice)
+async def add_laptop(laptop: Laptop) -> Laptop:
+    laptops.append(laptop.model_dump())
+    return laptop
+
+
+@app.get("/laptop/", response_model=list[LaptopNoPrice])
+async def get_laptops() -> list[Laptop]:
+    return laptops
+
+
+@app.get("/laptop/{laptop_id}", response_model_exclude={"price"})
+async def get_laptop(laptop_id: int) -> Laptop:
+    if laptop_id < 0 or laptop_id >= len(laptops):
+        return {"error": "Laptop ID out of range"}
+    return laptops[laptop_id]
+
+
+class BandWithMembers(BaseModel):
+    band_name: str
+    members: list[Person]
+
+
+bands = []
+
+
+@app.post("/bands/")
+async def add_band(band: BandWithMembers):
+    bands.append(band.model_dump())
+    members_length = len(band.members)
+    return {"message": f"Band added successfully with {members_length}", "band": band}
+
+
+@app.get("/bands/")
+async def get_bands():
+    return {"bands": bands}
