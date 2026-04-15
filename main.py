@@ -1,6 +1,7 @@
-from fastapi import FastAPI, Path, Query
+from fastapi import FastAPI, Form, Path, Query, UploadFile, File, HTTPException
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, List
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 app = FastAPI()
@@ -164,7 +165,7 @@ async def add_laptop(laptop: Laptop) -> Laptop:
     return laptop
 
 
-@app.get("/laptop/", response_model=list[LaptopNoPrice])
+@app.get("/laptop/")
 async def get_laptops() -> list[Laptop]:
     return laptops
 
@@ -194,3 +195,54 @@ async def add_band(band: BandWithMembers):
 @app.get("/bands/")
 async def get_bands():
     return {"bands": bands}
+
+
+class WrongUserException(Exception):
+    def __init__(self, name: str):
+        self.name = name
+
+
+@app.exception_handler(WrongUserException)
+async def wrong_user_exception_handler(request, exc: WrongUserException):
+    return JSONResponse(
+        status_code=400, content={"message": f"{exc.name} is not allowed"}
+    )
+
+
+@app.post("/login")
+async def login(
+    username: Annotated[str, Form()],
+    password: Annotated[str, Form()],
+    text_files: Annotated[List[UploadFile], File()],
+):
+    print(username, password)
+
+    if username == "admin" and password == "password":
+        for text_file in text_files:
+            contents = await text_file.read()
+            print(
+                f"Contents of {text_file.filename} - (is {text_file.size} bytes large): {contents.decode('utf-8')}"
+            )
+        return {"message": "Login successful"}
+
+    if username == "hussain":
+        raise WrongUserException(name=username)
+
+    return HTTPException(status_code=401, detail="Users other than admin not allowed")
+
+
+class LaptopForm(BaseModel):
+    brand: str
+    model: str
+    base_price: float = Field(title="Base price of the laptop", gt=100, lt=1000)
+    top_price: float = Field(title="Top price of the laptop", gt=1000, lt=5000)
+
+
+@app.post("/laptop/form")
+async def add_laptop_form(data: Annotated[LaptopForm, Form()]):
+    print(data)
+    price = LaptopPrice(base_price=data.base_price, top_price=data.top_price)
+    laptops.append(
+        {"brand": data.brand, "model": data.model, "price": price.model_dump()}
+    )
+    return data
