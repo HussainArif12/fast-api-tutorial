@@ -1,10 +1,31 @@
-from fastapi import FastAPI, Form, Path, Query, UploadFile, File, HTTPException
+from fastapi import (
+    Body,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    Path,
+    Query,
+    HTTPException,
+    UploadFile,
+)
 from enum import Enum
 from typing import Annotated, List
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from routers import say_hello, laptop
 
-app = FastAPI()
+
+def verify_header(x_token: Annotated[str, Header()]):
+    if x_token != "fake-super-secret-token":
+        raise HTTPException(status_code=400, detail="X-Token header invalid")
+    return x_token
+
+
+app = FastAPI(dependencies=[Depends(verify_header)])
+app.include_router(say_hello.router)
+app.include_router(laptop.router)
 
 
 @app.get("/")
@@ -14,16 +35,6 @@ async def root():
 
 # say_hello/myself
 # -> Hello I am talking to myself
-
-
-@app.get("/say_hello/myself")
-async def say_hello():
-    return {"message": "Hello! I am talking to myself"}
-
-
-@app.get("/say_hello/{name}")
-async def say_hello(name):
-    return {"message": f"Hello, {name}!"}
 
 
 @app.get("/say_age/{age}")
@@ -140,43 +151,6 @@ async def get_people_new(
         return {"error": "Please provide either index or name, not both."}
 
 
-class LaptopPrice(BaseModel):
-    base_price: float = Field(title="Base price of the laptop", gt=100, lt=1000)
-    top_price: float = Field(title="Top price of the laptop", gt=1000, lt=5000)
-
-
-class Laptop(BaseModel):
-    brand: str
-    model: str
-    price: LaptopPrice
-
-
-class LaptopNoPrice(BaseModel):
-    brand: str
-    model: str
-
-
-laptops = []
-
-
-@app.post("/laptop/", response_model=LaptopNoPrice)
-async def add_laptop(laptop: Laptop) -> Laptop:
-    laptops.append(laptop.model_dump())
-    return laptop
-
-
-@app.get("/laptop/")
-async def get_laptops() -> list[Laptop]:
-    return laptops
-
-
-@app.get("/laptop/{laptop_id}", response_model_exclude={"price"})
-async def get_laptop(laptop_id: int) -> Laptop:
-    if laptop_id < 0 or laptop_id >= len(laptops):
-        return {"error": "Laptop ID out of range"}
-    return laptops[laptop_id]
-
-
 class BandWithMembers(BaseModel):
     band_name: str
     members: list[Person]
@@ -209,15 +183,25 @@ async def wrong_user_exception_handler(request, exc: WrongUserException):
     )
 
 
+class LoginData(BaseModel):
+    username: str = Field(title="Username of the user", max_length=50)
+    password: str = Field(title="Password of the user", max_length=50)
+
+
+def destructure_login_data(
+    username: Annotated[str, Form()], password: Annotated[str, Form()]
+) -> LoginData:
+    return LoginData(username=username, password=password)
+
+
 @app.post("/login")
 async def login(
-    username: Annotated[str, Form()],
-    password: Annotated[str, Form()],
+    login_data: Annotated[LoginData, Depends(destructure_login_data)],
     text_files: Annotated[List[UploadFile], File()],
 ):
-    print(username, password)
+    print(login_data)
 
-    if username == "admin" and password == "password":
+    if login_data.username == "admin" and login_data.password == "password":
         for text_file in text_files:
             contents = await text_file.read()
             print(
@@ -225,24 +209,72 @@ async def login(
             )
         return {"message": "Login successful"}
 
-    if username == "hussain":
-        raise WrongUserException(name=username)
+    if login_data.username == "hussain":
+        raise WrongUserException(name=login_data.username)
 
     return HTTPException(status_code=401, detail="Users other than admin not allowed")
 
 
-class LaptopForm(BaseModel):
-    brand: str
-    model: str
-    base_price: float = Field(title="Base price of the laptop", gt=100, lt=1000)
-    top_price: float = Field(title="Top price of the laptop", gt=1000, lt=5000)
+def check_passport_dependency(
+    name: Annotated[str, Body()], age: Annotated[int, Body()]
+):
+    if name == "Hussain" and age == 23:
+        return "Passport is valid"
+
+    raise HTTPException(status_code=401, detail="User not allowed on board")
 
 
-@app.post("/laptop/form")
-async def add_laptop_form(data: Annotated[LaptopForm, Form()]):
-    print(data)
-    price = LaptopPrice(base_price=data.base_price, top_price=data.top_price)
-    laptops.append(
-        {"brand": data.brand, "model": data.model, "price": price.model_dump()}
-    )
-    return data
+@app.post("/check_passport")
+async def check_passport(message: Annotated[str, Depends(check_passport_dependency)]):
+    return {"status": message}
+
+
+def get_db():
+    return [
+        {"id": 1, "name": "Alice"},
+        {"id": 2, "name": "Bob"},
+        {"id": 3, "name": "Charlie"},
+    ]
+
+
+def get_user_from_db(
+    user_id: Annotated[int, Query()], db: Annotated[list, Depends(get_db)]
+):
+    print("1. Getting user")
+    try:
+        yield db[user_id]
+    except IndexError:
+        raise HTTPException(status_code=404, detail="We don't have many users")
+    finally:
+        print("3. Finished getting user")
+        print("Cleaning up resources")
+
+
+@app.get("/current_user")
+async def current_user(user: Annotated[dict, Depends(get_user_from_db)]):
+    print("2. User gotten")
+    return {"current_user": user}
+
+
+# get_db runs first
+# and then get_user_from_db runs next. the value of get_db is injected into get_user_from_db
+# the value of get_user_from_db is injected into current_user
+
+
+class PassportChecker:
+    def __init__(self, name: str, age: int):
+        self.name = name
+        self.age = age
+
+    def __call__(self, name: Annotated[str, Query()], age: Annotated[int, Query()]):
+        if self.name == name and self.age == age:
+            return "Passport is valid"
+
+        raise HTTPException(status_code=401, detail="User not allowed on board")
+
+
+@app.get("/check_passport_class")
+async def check_passport_class(
+    message: Annotated[str, Depends(PassportChecker(name="Hussain", age=23))],
+):
+    return {"status": message}
